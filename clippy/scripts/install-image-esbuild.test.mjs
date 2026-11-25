@@ -19,14 +19,14 @@ function fixture(t, goarch = "amd64") {
   }
   const bytes = Buffer.from("rebuilt esbuild");
   const provenance = {
-    version: "0.28.2", goVersion: "go1.26.10", goarch,
+    version: "0.28.2", goVersion: "go1.26.11", goarch,
     sourceCommit: "609683d892977362a0f99026cb74b96263d728a9",
     binarySha256: createHash("sha256").update(bytes).digest("hex"),
   };
   writeFileSync(join(artifact, "esbuild"), bytes);
   const saveProvenance = () => writeFileSync(join(artifact, "provenance.json"), JSON.stringify(provenance));
   saveProvenance();
-  writeFileSync(join(artifact, "go-build-info.txt"), `/out/esbuild: go1.26.10\n\tbuild\tGOARCH=${goarch}\n`);
+  writeFileSync(join(artifact, "go-build-info.txt"), `/out/esbuild: ${provenance.goVersion}\n\tbuild\tGOARCH=${goarch}\n`);
   writeFileSync(join(native, "package.json"), JSON.stringify({ name: `@esbuild/${nativeName}`, version: "0.28.2" }));
   const manifest = { name: "esbuild", version: "0.28.2", "esbuild.binaryHashes": { [`@esbuild/${nativeName}/bin/esbuild`]: "upstream-hash", "unrelated-platform/bin/esbuild": "preserved" } };
   writeFileSync(join(wrapper, "package.json"), JSON.stringify(manifest));
@@ -63,6 +63,10 @@ test("rejects unpatched compilers, mismatched checksums and inconsistent build i
   for (const mutation of [
     (f) => { f.provenance.goVersion = "go1.26.5"; },
     (f) => { f.provenance.goVersion = "go1.26.9"; },
+    (f) => {
+      f.provenance.goVersion = "go1.26.10";
+      writeFileSync(join(f.artifact, "go-build-info.txt"), `/out/esbuild: go1.26.10\n\tbuild\tGOARCH=${f.provenance.goarch}\n`);
+    },
     (f) => { f.provenance.binarySha256 = "0".repeat(64); },
     (f) => { f.provenance.goarch = "arm64"; },
   ]) {

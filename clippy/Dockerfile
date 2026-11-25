@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1.20
-FROM node:24-trixie-slim AS base
+FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS base
 ARG USER_UID=1000
 ARG USER_GID=1000
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates gosu curl gh git wget ripgrep python3 tini \
+  && apt-get install -y --no-install-recommends ca-certificates gosu curl gh git wget ripgrep python3 tini zlib1g \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
   && rm -rf /var/lib/apt/lists/*
 
 # npm honors the registry and authentication in the optional BuildKit secret.
@@ -62,7 +63,7 @@ COPY scripts/link-plugin-dev-sdk.mjs scripts/
 RUN --mount=type=secret,id=npmrc,target=/root/.npmrc \
   pnpm install --resolution-only --ignore-scripts --no-frozen-lockfile && pnpm install --frozen-lockfile
 
-FROM --platform=$BUILDPLATFORM golang:1.26.10-bookworm@sha256:5de7c99eb78ca5e515a4c340235d0955ec5964a5071c492c15503d7c267da473 AS esbuild-build
+FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS esbuild-build
 ARG TARGETARCH
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /src
@@ -70,10 +71,10 @@ ADD --checksum=sha256:04cb2d38fb6af093577aa8bf174add7286099b65ef7854480cbbb8ff06
   https://codeload.github.com/evanw/esbuild/tar.gz/609683d892977362a0f99026cb74b96263d728a9 /tmp/esbuild-source.tar.gz
 RUN tar -xzf /tmp/esbuild-source.tar.gz --strip-components=1 \
   && test "$(cat version.txt)" = "0.28.2" \
-  && test "$(go env GOVERSION)" = "go1.26.10" \
+  && test "$(go env GOVERSION)" = "go1.26.11" \
   && GOOS=linux GOARCH="$TARGETARCH" go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o /out/esbuild ./cmd/esbuild \
   && go version -m /out/esbuild > /out/go-build-info.txt \
-  && printf '{"version":"0.28.2","goVersion":"go1.26.10","goarch":"%s","sourceCommit":"609683d892977362a0f99026cb74b96263d728a9","sourceArchiveSha256":"04cb2d38fb6af093577aa8bf174add7286099b65ef7854480cbbb8ff061cef1f","binarySha256":"%s"}\n' \
+  && printf '{"version":"0.28.2","goVersion":"go1.26.11","goarch":"%s","sourceCommit":"609683d892977362a0f99026cb74b96263d728a9","sourceArchiveSha256":"04cb2d38fb6af093577aa8bf174add7286099b65ef7854480cbbb8ff061cef1f","binarySha256":"%s"}\n' \
     "$TARGETARCH" "$(sha256sum /out/esbuild | cut -d ' ' -f 1)" > /out/provenance.json
 
 FROM deps AS runtime-deps
