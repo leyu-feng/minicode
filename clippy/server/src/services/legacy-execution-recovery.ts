@@ -26,6 +26,7 @@ export function legacyExecutionNeedsReconciliation(
     !["failed", "timed_out", "interrupted", "cancelled"].includes(run.status)
   )
     return false;
+  if (run.resultJson?.pipelineExecution) return true;
   // A fresh model turn cannot repair or verify unrestored files.
   if (run.resultJson?.workspaceRestoreFailure === "restore_unsafe_archive" || hasRequiredWorkspaceRecovery(run.resultJson)) return true;
   // A fresh conversation turn lets the agent decide what remains. The retry
@@ -106,6 +107,10 @@ export async function terminalizeLegacyExecution(input: {
     if (patch?.resultJson !== undefined) patch = { ...patch,
       resultJson: preserveWorkspaceRestoreRecoveryMetadata(current.resultJson,
         input.recordRestoreFailureOnly ? { ...current.resultJson, ...patch.resultJson } : patch.resultJson),
+    };
+    if (current.resultJson?.pipelineExecution && patch?.resultJson !== undefined) patch = {
+      ...patch, resultJson: { ...patch.resultJson, pipelineExecution: current.resultJson.pipelineExecution,
+        ...(current.resultJson.pipelineCancellation ? { pipelineCancellation: current.resultJson.pipelineCancellation } : {}) },
     };
     let [updated] = await tx
       .update(heartbeatRuns)

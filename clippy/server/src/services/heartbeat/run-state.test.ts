@@ -202,6 +202,28 @@ describePostgres("heartbeat run state database wiring", () => {
     expect(readRunCancellation(bounded?.resultJson)).toEqual(cancellation);
   });
 
+  it("retains bounded pipeline Stop evidence without stripping nullable receipt fields", async () => {
+    const { companyId, agent, state } = await fixture();
+    const runId = randomUUID();
+    const pipelineExecution = {
+      runId, companyId, agentId: agent.id, poolId: randomUUID(),
+      state: "dispatching", jobId: null, summary: "Provider detail", providerStopped: false,
+      taskUpdate: { status: "done", comment: "Private task result" },
+    };
+    const pipelineCancellation = { companyId, agentId: agent.id, promptHash: "A".repeat(64) };
+    await db.insert(heartbeatRuns).values({
+      id: runId, companyId, agentId: agent.id, status: "running",
+      resultJson: { pipelineExecution, pipelineCancellation, providerPrivateData: randomBytes(96 * 1024).toString("hex") },
+    });
+    const bounded = await state.getRun(runId);
+    const { taskUpdate: _taskUpdate, ...receipt } = pipelineExecution;
+    expect(bounded?.resultJson).toMatchObject({
+      pipelineExecution: { ...receipt, summary: null }, pipelineCancellation,
+    });
+    expect(bounded?.resultJson?.pipelineExecution).not.toHaveProperty("taskUpdate");
+    expect(bounded?.resultJson).not.toHaveProperty("providerPrivateData");
+  });
+
   it("resumes only the selected agent's run and task session", async () => {
     const { companyId, agent, issue, state } = await fixture();
     const foreign = await fixture();

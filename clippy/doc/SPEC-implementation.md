@@ -14,6 +14,19 @@ When there is a conflict, `SPEC-implementation.md` controls V1 behavior.
 ## 2. V1 Outcomes
 
 AgentPool is an additive execution adapter (`agent_pool`, config `{ "name": "default" }`).
+Named `pipeline` pools are an additional job-based execution mode. Board operators
+choose a fixed binding advertised by the existing hosted provider; agents cannot
+override its repository, harness or compute. Normal admission, authority and Stop
+controls still apply, but no worker reservation is required. The server persists
+the assignment before submission and uses the heartbeat run ID as the provider
+idempotency key. Only the authenticated provider may deliver terminal results for
+the exact company, agent, run and admitted binding. Late callbacks retain results
+without resurrecting stopped runs. Unconfirmed dispatch or termination is held for
+reconciliation, never retried as a fresh model execution. The pipeline does not
+receive Paperclip runtime credentials.
+Explicit task-result intents are applied by the active executor through the normal
+run-authenticated task API; success alone does not close a task or bypass its gates.
+
 Each company gets a default named pool on first access; other pool names are
 company-unique. Board-authorized company settings manages pools, expiring
 one-time worker pairing, and revocation. A worker generates its own client

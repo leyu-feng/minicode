@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "packageName": "@paperclipai/teams-catalog",
-  "packageVersion": "0.1.0",
-  "generatedAt": "2026-10-08T10:35:56.448Z",
+  "packageVersion": "2026.1014.0-clippy.1",
+  "generatedAt": "2026-12-18T20:54:56.171Z",
   "teams": [
     {
       "id": "paperclipai:bundled:company-defaults:core-exec-team",

@@ -18,6 +18,13 @@ export const agentPoolAdapter: ServerAdapterModule = {
           message: "AgentPool requires a valid pool name." }],
       };
     }
+    if (await agentPoolBroker.testExternal?.(ctx.companyId, parsedName.data)) {
+      return {
+        adapterType: "agent_pool", status: "pass", testedAt: new Date().toISOString(),
+        checks: [{ code: "agent_pool_pipeline", level: "info",
+          message: `AgentPool '${parsedName.data}' uses a fixed pipeline binding. Provider access is verified when a task runs.` }],
+      };
+    }
     const connected = agentPoolBroker.hasConnectedWorker(ctx.companyId, parsedName.data);
     return {
       adapterType: "agent_pool", status: connected ? "pass" : "fail", testedAt: new Date().toISOString(),

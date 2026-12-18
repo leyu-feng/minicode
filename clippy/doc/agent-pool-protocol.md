@@ -1,5 +1,47 @@
 # AgentPool worker protocol
 
+## Pipeline pools
+
+The WebSocket protocol below applies to Devbox and Hosted **worker** pools.
+Named `pipeline` pools instead use job execution over the same configured hosted
+provider connection and audience. The board discovers fixed bindings through
+`GET /api/companies/{companyId}/agent-pools/pipeline-bindings` and creates a pool
+with `{name, type: "pipeline", hostedPoolId: bindingId}`. Bindings cannot be changed
+on an existing pool. The provider owns checkout, repository and harness selection.
+Pipeline pools cannot pair workers or accept repository/worker overrides.
+
+The server saves the immutable assignment before invoking
+`POST /pipeline-bindings/{bindingId}/executions/{runId}` relative to the configured
+hosted API URL. It polls the corresponding `GET ...?companyId=...`; Stop uses
+`POST .../cancel` with the original assignment's SHA256. Submission carries
+`{companyId, agentId, prompt}`; cancellation carries `{companyId, agentId, promptHash}`
+(uppercase hexadecimal SHA256 of the UTF-8 prompt). No Paperclip access token, runtime tool credential or Git credential is
+forwarded. The provider must implement idempotency for that exact run/assignment.
+
+Execution views contain `runId`, `poolId` (binding ID), `companyId`, `agentId`,
+`state`, nullable `jobId` and `summary`, and `providerStopped`. States are
+`dispatching`, `dispatch_unknown`, `running`, `cancelling`, `awaiting_result`,
+`succeeded`, `failed`, or `cancelled`. Terminal states require positive provider
+termination evidence. Providers deliver the same terminal view to
+`POST /api/agent-pool/hosted/pipeline-results` using the existing Entra provider
+grant. The server validates company/run/agent/binding ownership and preserves
+immutable terminal results. Delivery is idempotent and can race polling or arrive
+after a heartbeat stops; it does not change a terminal heartbeat's status.
+An optional `taskUpdate: {status, comment}` explicitly requests `done`, `in_review`,
+or `blocked` for the assigned task. The active executor submits that intent through
+the normal run-authenticated task API, so existing ownership and completion gates
+still apply. The run credential stays inside Paperclip. A rejected update fails
+visibly; a successful execution without an explicit update does not close the task.
+Cancellation and late reports cannot mutate task status.
+
+The provider retains dispatch/result state and retries callbacks durably.
+Paperclip retains the admitted binding and assignment hash for cancellation across
+restart. Dispatch uncertainty never grants bootstrap/no-work evidence or an
+automatic replacement job; normal legacy reconciliation holds remain in force.
+Pool/company deletion cannot discard an unconfirmed external execution.
+
+## Worker pools
+
 AgentPool is a harness-neutral, authenticated JSON WebSocket protocol. Workers
 may use Minicode or another agent implementation. Pairing binds a worker to one
 company and named pool; the control plane chooses an idle compatible worker.

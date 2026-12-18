@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "packageName": "@paperclipai/skills-catalog",
-  "packageVersion": "0.3.1",
-  "generatedAt": "2026-10-06T01:21:47.421Z",
+  "packageVersion": "2026.1014.0-clippy.1",
+  "generatedAt": "2026-12-18T20:55:12.131Z",
   "skills": [
     {
       "id": "paperclipai:bundled:docs:doc-maintenance",

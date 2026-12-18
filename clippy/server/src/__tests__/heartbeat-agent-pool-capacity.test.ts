@@ -4,11 +4,13 @@ import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
-  agents, authUsers, budgetReservations, companies, companyMemberships, createDb, heartbeatRuns, issues,
+  agents, agentPools, authUsers, budgetReservations, companies, companyMemberships, createDb, heartbeatRuns, issues,
 } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { agentPoolBroker } from "../services/agent-pool-broker.js";
+import { pipelinePoolExecutionService } from "../services/pipeline-pool-executions.js";
+import * as hostedWorkers from "../services/hosted-worker-client.js";
 
 const support = await getEmbeddedPostgresTestSupport();
 if (!support.supported) console.warn(`Worker capacity tests unavailable: ${support.reason}`);
@@ -30,6 +32,7 @@ describe.skipIf(!support.supported)("heartbeat AgentPool capacity queue", () => 
   }, 30_000);
   afterEach(async () => {
     agentPoolBroker.prepareExecution = undefined;
+    agentPoolBroker.executeExternal = undefined;
     for (const run of await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.status, "queued"))) {
       await heartbeat.cancelRun(run.id);
     }
@@ -42,6 +45,7 @@ describe.skipIf(!support.supported)("heartbeat AgentPool capacity queue", () => 
       for (const socket of server.clients) socket.terminate();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
+    vi.restoreAllMocks();
   });
   afterAll(async () => {
     await db?.$client.end();
@@ -110,6 +114,68 @@ describe.skipIf(!support.supported)("heartbeat AgentPool capacity queue", () => 
       send({ type: "result", runId, seq: 1, exitCode: 0, summary: "Completed the assigned capacity fixture task." });
     } };
   }
+
+  it("runs a pipeline assignment through heartbeat admission without any connected worker", async () => {
+    const { company, agent } = await fixture();
+    const bindingId = randomUUID();
+    await db.insert(agentPools).values({ companyId: company.id, name: "windows", type: "pipeline", hostedPoolId: bindingId });
+    const config = { apiUrl: "https://provider.example.test/v1/hosted-worker", audience: "api://provider" };
+    const client = hostedWorkers.hostedWorkerClient(config);
+    vi.spyOn(hostedWorkers, "defaultHostedWorkerConfig").mockReturnValue(config);
+    vi.spyOn(hostedWorkers, "hostedWorkerClient").mockReturnValue(client);
+    const submit = vi.spyOn(client, "submitPipeline").mockImplementation(async (poolId, runId, assignment) => ({
+      poolId, runId, companyId: assignment.companyId, agentId: assignment.agentId,
+      state: "succeeded", jobId: randomUUID(), summary: "Pipeline completed the assignment.", providerStopped: true,
+    }));
+    agentPoolBroker.executeExternal = pipelinePoolExecutionService(db).execute;
+    const run = await enqueue(agent);
+    await heartbeat.waitForRunExecutionDrain(run.id);
+    await vi.waitFor(async () => expect(await heartbeat.getRun(run.id)).toMatchObject({
+      status: "succeeded", resultJson: { pipelineExecution: { poolId: bindingId, state: "succeeded", providerStopped: true } },
+    }), { timeout: 10_000 });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(agentPoolBroker.hasConnectedWorker(company.id, "windows")).toBe(false);
+  });
+
+  it("stops a dispatched pipeline through the provider and retains its termination receipt", async () => {
+    const { company, agent } = await fixture();
+    const bindingId = randomUUID();
+    const jobId = randomUUID();
+    await db.insert(agentPools).values({ companyId: company.id, name: "windows", type: "pipeline", hostedPoolId: bindingId });
+    const config = { apiUrl: "https://provider.example.test/v1/hosted-worker", audience: "api://provider" };
+    const client = hostedWorkers.hostedWorkerClient(config);
+    vi.spyOn(hostedWorkers, "defaultHostedWorkerConfig").mockReturnValue(config);
+    vi.spyOn(hostedWorkers, "hostedWorkerClient").mockReturnValue(client);
+    const dispatched = Promise.withResolvers<void>();
+    const submit = vi.spyOn(client, "submitPipeline").mockImplementation(async (_poolId, _runId, _assignment, signal) => {
+      if (!signal) throw new Error("Pipeline dispatch requires its cancellation signal.");
+      signal.throwIfAborted();
+      dispatched.resolve();
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+      throw new Error("An aborted submission cannot complete.");
+    });
+    const cancel = vi.spyOn(client, "cancelPipeline").mockImplementation(async (poolId, runId, cancellation) => ({
+      poolId, runId, companyId: cancellation.companyId, agentId: cancellation.agentId,
+      state: "cancelled", jobId, summary: "Provider confirmed pipeline termination.", providerStopped: true,
+    }));
+    agentPoolBroker.executeExternal = pipelinePoolExecutionService(db).execute;
+    const run = await enqueue(agent);
+    await dispatched.promise;
+    await heartbeat.cancelRun(run.id);
+    await heartbeat.waitForRunExecutionDrain(run.id);
+    expect(await heartbeat.getRun(run.id)).toMatchObject({
+      status: "cancelled",
+      resultJson: {
+        pipelineExecution: { poolId: bindingId, jobId, state: "cancelled", providerStopped: true },
+        pipelineCancellation: { companyId: company.id, agentId: agent.id },
+        executionCancellation: { state: "acknowledged" },
+      },
+    });
+    expect(cancel).toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledOnce();
+  });
 
   it("reserves one worker for twenty-slot agents and starts the next queued task once", async () => {
     const { company, agent } = await fixture();

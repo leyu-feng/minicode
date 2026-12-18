@@ -40,6 +40,14 @@ turn; do not count a nested discovery interval twice.
 
 ### `agent-pool-setup`
 
+Named Pipeline pools can also be created here from provider-configured fixed
+pipeline/repository bindings. Select one when hiring an AgentPool agent. They do
+not pair workers; task instructions, result capture and Stop use the existing
+hosted provider connection. Check the run's retained pipeline result and external
+job ID. Unconfirmed execution is held for reconciliation instead of replayed.
+The [pipeline lifecycle tests](../../server/src/__tests__/pipeline-pool-executions.test.ts)
+and settings component tests are local evidence, not live pipeline qualification.
+
 Open Settings / Agent Pools, immediately after Members. The `default` pool is
 always Hosted for new companies; create distinct named Devbox pools there, generate
 one-time pairing tokens for Devbox workers, and inspect workers. Revoke is available

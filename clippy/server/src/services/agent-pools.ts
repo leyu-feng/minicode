@@ -3,6 +3,7 @@ import { and, eq, gt, inArray, isNotNull, isNull, ne, notInArray, sql } from "dr
 import { agents, agentPools, agentPoolWorkers, companies, heartbeatRuns, issues, issueWorkProducts, prInspectionResults, type Db } from "@paperclipai/db";
 import { AGENT_POOL_CLAUDECODE_DEFAULT_MODEL, agentPoolNameSchema, agentPoolHarnessIdSchema, agentPoolHarnessModelSchema,
   agentPoolRequiresGitHubLogin, hostedAgentRepositoriesSchema, type AgentPool, type HostedWorkerRepository,
+  createAgentPoolSchema,
   type hostedAgentPoolWorkerSchema, type hostedAgentPoolSlotsSchema } from "@paperclipai/shared";
 import type { z } from "zod";
 import { badRequest, conflict, forbidden, notFound, unauthorized } from "../errors.js";
@@ -16,6 +17,7 @@ import { agentGitHubAuthService } from "./agent-github-auth.js";
 import { prInspectorService } from "./pr-inspector.js";
 import { parseObject } from "../adapters/utils.js";
 import { parseIssueAssigneeAdapterOverrides } from "./execution-workspace-policy.js";
+import { pipelinePoolExecutionService } from "./pipeline-pool-executions.js";
 
 type Pool = typeof agentPools.$inferSelect;
 type QueueAgent = Pick<typeof agents.$inferSelect, "id" | "companyId" | "name" | "adapterType" | "adapterConfig">;
@@ -88,6 +90,12 @@ export function agentPoolService(db: Db) {
       .where(and(eq(agentPools.id, poolId), eq(agentPools.companyId, companyId)));
     if (!pool) throw notFound("Agent pool not found");
     return poolView(pool);
+  }
+
+  async function isPipelinePool(companyId: string, name: string) {
+    const [pool] = await db.select({ type: agentPools.type }).from(agentPools)
+      .where(and(eq(agentPools.companyId, companyId), eq(agentPools.name, name)));
+    return pool?.type === "pipeline";
   }
 
   async function worker(companyId: string, poolId: string, workerId: string) {
@@ -250,9 +258,16 @@ export function agentPoolService(db: Db) {
       }
       return pool;
     },
-    reserveQueuedRun(run: Pick<typeof heartbeatRuns.$inferSelect, "id">, agent: QueueAgent, issue: QueueIssue | null) {
+    isPipelinePool,
+    async pipelineBindings() {
+      const config = defaultHostedWorkerConfig();
+      if (!config) throw conflict("The built-in execution provider is not configured.");
+      return hostedWorkerClient(config).pipelineBindings();
+    },
+    async reserveQueuedRun(run: Pick<typeof heartbeatRuns.$inferSelect, "id">, agent: QueueAgent, issue: QueueIssue | null) {
       if (agent.adapterType !== "agent_pool") return true;
       const config = queuedExecutionConfig(agent, issue);
+      if (await isPipelinePool(agent.companyId, String(config.name ?? "default"))) return true;
       return agentPoolBroker.reserveAvailableWorker({
         runId: run.id, agent, config,
         context: { paperclipAgentInstructions: Boolean(config.instructionsFilePath) },
@@ -342,6 +357,12 @@ export function agentPoolService(db: Db) {
         }
         return config;
       }
+      if (pool.type === "pipeline") {
+        if (harness !== "default" || config.primaryRepositoryId
+          || (Array.isArray(config.referenceRepositoryIds) && config.referenceRepositoryIds.length)
+          || config.targetWorkerId) throw badRequest("Pipeline pools control their harness, repository and compute.");
+        return config;
+      }
       if (pool.type !== "hosted") {
         if (harness !== "default") throw badRequest("Harness selection is only available for Hosted pools.");
         return config;
@@ -356,6 +377,15 @@ export function agentPoolService(db: Db) {
         ? { ...resolved, harnessModel: AGENT_POOL_CLAUDECODE_DEFAULT_MODEL } : resolved;
     },
     async deleteHostedPools(companyId: string) {
+      const retained = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
+        eq(heartbeatRuns.companyId, companyId), sql`${heartbeatRuns.resultJson}->'pipelineExecution' is not null`,
+        sql`coalesce((${heartbeatRuns.resultJson}->'pipelineExecution'->>'providerStopped')::boolean, false) = false`,
+      ));
+      for (const run of retained) {
+        const stopped = await pipelinePoolExecutionService(db).cancelRetained(run.id, companyId);
+        if (stopped && !stopped.providerStopped)
+          throw conflict("Company deletion is waiting for pipeline execution termination.");
+      }
       const pools = await db.select().from(agentPools).where(eq(agentPools.companyId, companyId));
       for (const pool of pools) {
         if (pool.type !== "hosted") continue;
@@ -457,9 +487,15 @@ export function agentPoolService(db: Db) {
       }
       return { githubCredential, gitIdentity, prPolicy };
     },
-    async create(companyId: string, name: string) {
+    async create(companyId: string, name: string, options: { type?: "devbox" | "pipeline"; hostedPoolId?: string } = {}) {
+      const input = createAgentPoolSchema.parse({ name, ...options });
       await list(companyId);
-      const [pool] = await db.insert(agentPools).values({ companyId, name: agentPoolNameSchema.parse(name), type: "devbox" })
+      const config = input.type === "pipeline" ? defaultHostedWorkerConfig() : null;
+      if (input.type === "pipeline" && (!config || !(await hostedWorkerClient(config).pipelineBindings())
+        .some(binding => binding.id === input.hostedPoolId))) throw badRequest("Select an available fixed pipeline binding.");
+      const [pool] = await db.insert(agentPools).values({ companyId, name: input.name, type: input.type,
+        ...(input.type === "pipeline" ? { hostedPoolId: input.hostedPoolId, hostedApiUrl: config!.apiUrl, hostedAudience: config!.audience } : {}),
+      })
         .onConflictDoNothing().returning();
       if (!pool) throw conflict("An agent pool with that name already exists");
       return poolView(pool);
@@ -472,8 +508,14 @@ export function agentPoolService(db: Db) {
             .where(and(eq(agentPools.id, poolId), eq(agentPools.companyId, companyId))).for("update");
           if (!pool) throw notFound("Agent pool not found");
           if (pool.name === "default" || pool.type === "hosted") {
-            throw conflict("The default Hosted pool cannot be deleted. Only named Devbox pools can be deleted.");
+            throw conflict("The default Hosted pool cannot be deleted.");
           }
+          const [active] = pool.type === "pipeline" ? await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
+            .where(and(eq(heartbeatRuns.companyId, companyId),
+              sql`${heartbeatRuns.resultJson}->'pipelineExecution'->>'poolId' = ${pool.hostedPoolId}`,
+              sql`coalesce((${heartbeatRuns.resultJson}->'pipelineExecution'->>'providerStopped')::boolean, false) = false`,
+            )).limit(1) : [];
+          if (active) throw conflict("This pipeline pool has an execution whose termination is not confirmed.");
           const release = agentPoolBroker.beginPoolDeletion(companyId, pool.name);
           if (!release) throw conflict("This pool has active worker assignments or is being deleted. Wait for work to finish and retry.");
           deletion.release = release;
@@ -511,7 +553,7 @@ export function agentPoolService(db: Db) {
         const [pool] = await tx.select().from(agentPools)
           .where(and(eq(agentPools.id, poolId), eq(agentPools.companyId, companyId))).for("update");
         if (!pool) throw notFound("Agent pool not found");
-        if (pool.type === "hosted" || pool.name === "default") {
+        if ((pool.type !== "devbox" && pool.type !== "freelance") || pool.name === "default") {
           throw conflict("Only Devbox pools support manual worker pairing.");
         }
         const [issued] = await tx.insert(agentPoolWorkers).values({
@@ -530,7 +572,7 @@ export function agentPoolService(db: Db) {
         gt(agentPoolWorkers.pairingExpiresAt, new Date()),
         isNull(agentPoolWorkers.clientTokenHash), isNull(agentPoolWorkers.revokedAt),
         inArray(agentPoolWorkers.poolId, db.select({ id: agentPools.id }).from(agentPools)
-          .where(and(ne(agentPools.type, "hosted"), ne(agentPools.name, "default")))),
+          .where(and(inArray(agentPools.type, ["devbox", "freelance"]), ne(agentPools.name, "default")))),
       )).returning();
       if (!worker) throw unauthorized("Invalid, expired, or already used AgentPool pairing token");
       return { workerId: worker.id };

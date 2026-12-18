@@ -13,6 +13,8 @@ import {
 export function AgentPoolSettings({ companyId }: { companyId: string }) {
   const client = useQueryClient();
   const [name, setName] = useState("");
+  const [poolType, setPoolType] = useState<"devbox" | "pipeline">("devbox");
+  const [bindingId, setBindingId] = useState("");
   const [poolId, setPoolId] = useState("");
   const [workerName, setWorkerName] = useState("");
   const [pairing, setPairing] = useState<AgentPoolPairing | null>(null);
@@ -23,12 +25,18 @@ export function AgentPoolSettings({ companyId }: { companyId: string }) {
   const pools = useQuery({ queryKey: key, queryFn: () => agentPoolsApi.list(companyId) });
   const selected = poolId || pools.data?.find((pool) => pool.name === "default")?.id || "";
   const selectedPool = pools.data?.find((pool) => pool.id === selected);
+  const bindings = useQuery({
+    queryKey: [...key, "pipeline-bindings"], queryFn: () => agentPoolsApi.pipelineBindings(companyId),
+    enabled: poolType === "pipeline" || selectedPool?.type === "pipeline", retry: false,
+  });
   const workers = useQuery({
     queryKey: [...key, selected, "workers"], queryFn: () => agentPoolsApi.workers(companyId, selected),
-    enabled: Boolean(selected), refetchInterval: 5000,
+    enabled: Boolean(selected) && selectedPool?.type !== "pipeline", refetchInterval: 5000,
   });
   const create = useMutation({
-    mutationFn: () => agentPoolsApi.create(companyId, name),
+    mutationFn: () => poolType === "pipeline"
+      ? agentPoolsApi.create(companyId, name, { type: "pipeline", hostedPoolId: bindingId })
+      : agentPoolsApi.create(companyId, name),
     onSuccess: (pool) => { setName(""); setPoolId(pool.id); void client.invalidateQueries({ queryKey: key }); },
   });
   const pair = useMutation({
@@ -55,23 +63,42 @@ export function AgentPoolSettings({ companyId }: { companyId: string }) {
     const active = worker.paired && (worker.status === "idle" || worker.status === "busy");
     return workerFilter === "active" ? active : !active;
   });
-  const error = pools.error || workers.error || create.error || pair.error || revoke.error || copy.error;
+  const error = pools.error || workers.error || bindings.error || create.error || pair.error || revoke.error || copy.error;
   return (
     <section className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        The default Hosted pool uses the built-in agent host. Create Devbox pools for your own Minicode workers.
+        The default Hosted pool uses the built-in agent host. Devbox pools use your workers.
+        Pipeline pools send assignments through the same provider to a fixed pipeline and repository.
         Pool types cannot be changed.
       </p>
       {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
       <div className="flex items-center gap-2">
         <Input aria-label="New pool name" placeholder="new-pool" value={name} onChange={(e) => setName(e.target.value)} />
-        <Button disabled={!name || create.isPending} onClick={() => create.mutate()}>Create pool</Button>
+        <select aria-label="New pool type" value={poolType} onChange={event => {
+          setPoolType(event.target.value === "pipeline" ? "pipeline" : "devbox"); setBindingId("");
+        }} className="rounded-md border border-border bg-background p-2 text-sm">
+          <option value="devbox">Devbox</option>
+          <option value="pipeline">Pipeline</option>
+        </select>
+        <Button disabled={!name || create.isPending || (poolType === "pipeline" && !bindingId)}
+          onClick={() => create.mutate()}>Create pool</Button>
       </div>
+      {poolType === "pipeline" && <label className="block space-y-2 text-sm">
+        <span>Fixed pipeline binding</span>
+        <select aria-label="Pipeline binding" value={bindingId} onChange={event => setBindingId(event.target.value)}
+          className="rounded-md border border-border bg-background p-2 text-sm">
+          <option value="">Select a provider-configured pipeline</option>
+          {bindings.data?.map(binding => <option key={binding.id} value={binding.id}>
+            {binding.name} - {binding.repository} ({binding.branch})
+          </option>)}
+        </select>
+        {bindings.isSuccess && !bindings.data.length && <p className="text-muted-foreground">No pipeline bindings are configured by the provider.</p>}
+      </label>}
       <select aria-label="Agent pool" className="rounded-md border border-border bg-background p-2 text-sm"
         value={selected} onChange={(e) => { setPoolId(e.target.value); setPairing(null); }}>
-        {pools.data?.map((pool) => <option key={pool.id} value={pool.id}>{pool.name} ({pool.type === "hosted" ? "Hosted" : "Devbox"})</option>)}
+        {pools.data?.map((pool) => <option key={pool.id} value={pool.id}>{pool.name} ({pool.type === "pipeline" ? "Pipeline" : pool.type === "hosted" ? "Hosted" : "Devbox"})</option>)}
       </select>
-      {selectedPool?.type === "devbox" && selectedPool.name !== "default" && (
+      {(selectedPool?.type === "devbox" || selectedPool?.type === "pipeline") && selectedPool.name !== "default" && (
         <Button variant="destructive" onClick={() => { remove.reset(); setPoolToDelete(selectedPool); }}>
           Delete pool
         </Button>
@@ -102,6 +129,10 @@ export function AgentPoolSettings({ companyId }: { companyId: string }) {
         </AlertDialogContent>
       </AlertDialog>
       {selectedPool?.type === "hosted" && <HostedPoolStatus key={selectedPool.id} companyId={companyId} pool={selectedPool} />}
+      {selectedPool?.type === "pipeline" && <p className="text-sm text-muted-foreground">
+        {bindings.data?.find(binding => binding.id === selectedPool.hostedPoolId)?.name ?? "Fixed pipeline binding"}.
+        The pipeline owns checkout and Git permissions. Results and cancellation are tracked through the built-in provider.
+      </p>}
       {selectedPool?.type === "devbox" && selectedPool.name !== "default" && <>
       <div className="flex items-center gap-2">
         <Input aria-label="Worker name" placeholder="Worker name" value={workerName}
@@ -123,7 +154,7 @@ export function AgentPoolSettings({ companyId }: { companyId: string }) {
         </div>
       )}
       </>}
-      <label className="block space-y-2 text-sm">
+      {selectedPool?.type !== "pipeline" && <><label className="block space-y-2 text-sm">
         <span>Workers</span>
         <select aria-label="Worker filter" value={workerFilter} onChange={(event) => setWorkerFilter(event.target.value)}
           className="rounded-md border border-border bg-background p-2 text-sm">
@@ -145,6 +176,7 @@ export function AgentPoolSettings({ companyId }: { companyId: string }) {
             onClick={() => revoke.mutate(worker.id)}>Revoke</Button>}
         </div>
       ))}
+      </>}
     </section>
   );
 }

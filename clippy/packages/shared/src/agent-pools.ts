@@ -126,7 +126,34 @@ export const agentPoolTaskSchema = z.object({
 export type AgentPoolTask = z.infer<typeof agentPoolTaskSchema>;
 
 export const agentPoolNameSchema = z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/);
-export const createAgentPoolSchema = z.object({ name: agentPoolNameSchema }).strict();
+export const createAgentPoolSchema = z.object({
+  name: agentPoolNameSchema,
+  type: z.enum(["devbox", "pipeline"]).default("devbox"),
+  hostedPoolId: z.string().uuid().optional(),
+}).strict().refine(value => (value.type === "pipeline") === Boolean(value.hostedPoolId),
+  "Pipeline pools require a fixed provider binding; Devbox pools do not accept one.");
+export const hostedPipelineBindingsSchema = z.array(z.object({
+  id: z.string().uuid(), name: z.string().min(1), repository: z.string().min(1), branch: z.string().min(1),
+})).max(1000);
+export type HostedPipelineBinding = z.infer<typeof hostedPipelineBindingsSchema>[number];
+export const hostedPipelineExecutionSchema = z.object({
+  runId: z.string().uuid(), poolId: z.string().uuid(), companyId: z.string().uuid(), agentId: z.string().uuid(),
+  state: z.enum(["dispatching", "dispatch_unknown", "running", "cancelling", "awaiting_result", "succeeded", "failed", "cancelled"]),
+  jobId: z.string().uuid().nullable(), summary: z.string().max(64000).nullable(), providerStopped: z.boolean(),
+  taskUpdate: z.object({
+    status: z.enum(["done", "in_review", "blocked"]), comment: z.string().trim().min(1).max(64000),
+  }).strict().nullable().optional(),
+}).strict().refine(value => !["succeeded", "failed", "cancelled"].includes(value.state) || value.providerStopped,
+  "A terminal pipeline result requires confirmed provider termination.");
+export type HostedPipelineExecution = z.infer<typeof hostedPipelineExecutionSchema>;
+export const hostedPipelineAssignmentSchema = z.object({
+  companyId: z.string().uuid(), agentId: z.string().uuid(), prompt: z.string().trim().min(1).max(250000),
+}).strict();
+export type HostedPipelineAssignment = z.infer<typeof hostedPipelineAssignmentSchema>;
+export const hostedPipelineCancellationSchema = z.object({
+  companyId: z.string().uuid(), agentId: z.string().uuid(), promptHash: z.string().regex(/^[A-F0-9]{64}$/),
+}).strict();
+export type HostedPipelineCancellation = z.infer<typeof hostedPipelineCancellationSchema>;
 export const hostedWorkerConfigSchema = z.object({
   apiUrl: z.string().url().refine((value) => {
     if (!URL.canParse(value)) return false;
@@ -200,7 +227,7 @@ export interface AgentPool {
   id: string;
   companyId: string;
   name: string;
-  type: "devbox" | "hosted";
+  type: "devbox" | "hosted" | "pipeline";
   hostedApiUrl: string | null;
   hostedAudience: string | null;
   hostedPoolId: string | null;

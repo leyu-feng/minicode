@@ -7,7 +7,7 @@ export const agentPools = pgTable("agent_pools", {
   companyId: uuid("company_id").notNull().references(() => companies.id),
   name: text("name").notNull(),
   // Preserve the existing SQL default; pool creation supplies its type explicitly.
-  type: text("type").$type<"freelance" | "devbox" | "hosted">().notNull().default("freelance"),
+  type: text("type").$type<"freelance" | "devbox" | "hosted" | "pipeline">().notNull().default("freelance"),
   hostedApiUrl: text("hosted_api_url"),
   hostedAudience: text("hosted_audience"),
   hostedPoolId: uuid("hosted_pool_id"),

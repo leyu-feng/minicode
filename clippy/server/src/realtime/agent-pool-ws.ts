@@ -4,6 +4,7 @@ import type { Db } from "@paperclipai/db";
 import { agentPoolService } from "../services/agent-pools.js";
 import { agentPoolBroker, AGENT_POOL_MAX_FRAME } from "../services/agent-pool-broker.js";
 import { logger } from "../middleware/logger.js";
+import { pipelinePoolExecutionService } from "../services/pipeline-pool-executions.js";
 
 type UpgradeRequest = IncomingMessage & { paperclipWebSocketHandled?: boolean };
 
@@ -11,6 +12,10 @@ export function setupAgentPoolWebSocketServer(server: Server, db: Db) {
   const svc = agentPoolService(db);
   const prepareExecution = svc.prepareExecution;
   agentPoolBroker.prepareExecution = prepareExecution;
+  const executeExternal = pipelinePoolExecutionService(db).execute;
+  const testExternal = svc.isPipelinePool;
+  agentPoolBroker.executeExternal = executeExternal;
+  agentPoolBroker.testExternal = testExternal;
   const wss = new WebSocketServer({ noServer: true, maxPayload: AGENT_POOL_MAX_FRAME });
   const alive = new Set<object>();
   const timer = setInterval(() => {
@@ -56,6 +61,8 @@ export function setupAgentPoolWebSocketServer(server: Server, db: Db) {
     clearInterval(timer);
     agentPoolBroker.close();
     if (agentPoolBroker.prepareExecution === prepareExecution) agentPoolBroker.prepareExecution = undefined;
+    if (agentPoolBroker.executeExternal === executeExternal) agentPoolBroker.executeExternal = undefined;
+    if (agentPoolBroker.testExternal === testExternal) agentPoolBroker.testExternal = undefined;
     for (const ws of wss.clients) ws.terminate();
     wss.close();
   };

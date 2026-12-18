@@ -1,6 +1,6 @@
 import type { AgentPool, AgentPoolWorker, AgentPoolPairing, HostedWorkerRepository,
   HostedWorkerStatus, HostedWorkerHarness, AgentGitHubLoginStatus, AgentPoolGitIdentity,
-  AgentPoolWorkerDetails, CreateAgentPoolWorkerInstruction, Issue } from "@paperclipai/shared";
+  AgentPoolWorkerDetails, CreateAgentPoolWorkerInstruction, Issue, HostedPipelineBinding } from "@paperclipai/shared";
 import { api } from "./client";
 
 const base = (companyId: string) => `/companies/${companyId}/agent-pools`;
@@ -14,7 +14,9 @@ export const agentPoolsApi = {
   updateGitIdentity: (companyId: string, agentId: string, identity: AgentPoolGitIdentity) =>
     api.put<AgentGitHubLoginStatus>(`/companies/${companyId}/agents/${agentId}/github-login/git-identity`, identity),
   list: (companyId: string) => api.get<AgentPool[]>(base(companyId)),
-  create: (companyId: string, name: string) => api.post<AgentPool>(base(companyId), { name }),
+  create: (companyId: string, name: string, options?: { type: "pipeline"; hostedPoolId: string }) =>
+    api.post<AgentPool>(base(companyId), { name, ...options }),
+  pipelineBindings: (companyId: string) => api.get<HostedPipelineBinding[]>(`${base(companyId)}/pipeline-bindings`),
   remove: (companyId: string, poolId: string) => api.delete<void>(`${base(companyId)}/${poolId}`),
   status: (companyId: string, poolId: string) =>
     api.get<HostedWorkerStatus>(`${base(companyId)}/${poolId}/status`),

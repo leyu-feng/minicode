@@ -6,6 +6,8 @@ import {
   hostedWorkerHarnessesSchema,
   type HostedWorkerConfig,
   agentPoolGitIdentitySchema, type AgentPoolGitIdentity,
+  hostedPipelineBindingsSchema, hostedPipelineExecutionSchema, hostedPipelineAssignmentSchema,
+  hostedPipelineCancellationSchema, type HostedPipelineAssignment, type HostedPipelineCancellation,
 } from "@paperclipai/shared";
 import { guardedRemoteHttpFetch } from "./remote-http-fetch.js";
 
@@ -43,7 +45,31 @@ export function hostedWorkerClient(config: HostedWorkerConfig) {
     return response;
   }
   const path = (poolId: string) => `/${z.string().uuid().parse(poolId)}`;
+  const executionPath = (poolId: string, runId: string) =>
+    `/pipeline-bindings/${z.string().uuid().parse(poolId)}/executions/${z.string().uuid().parse(runId)}`;
+  async function pipelineRequest(method: string, poolId: string, runId: string, companyId: string,
+    assignment?: HostedPipelineAssignment | HostedPipelineCancellation, signal?: AbortSignal, cancel = false) {
+    const url = executionPath(poolId, runId) + (cancel ? "/cancel" : method === "GET"
+      ? `?companyId=${z.string().uuid().parse(companyId)}` : "");
+    const result = hostedPipelineExecutionSchema.parse(await (await request(method, url, 200,
+      assignment ? (cancel ? hostedPipelineCancellationSchema.parse(assignment) : hostedPipelineAssignmentSchema.parse(assignment))
+        : undefined, signal)).json());
+    if (result.poolId !== poolId || result.runId !== runId || result.companyId !== companyId
+      || (assignment && result.agentId !== assignment.agentId)) {
+      throw new Error("Hosted provider returned a pipeline execution for a different assignment.");
+    }
+    return result;
+  }
   return {
+    async pipelineBindings(signal?: AbortSignal) {
+      return hostedPipelineBindingsSchema.parse(await (await request("GET", "/pipeline-bindings", 200, undefined, signal)).json());
+    },
+    submitPipeline: (poolId: string, runId: string, assignment: HostedPipelineAssignment, signal?: AbortSignal) =>
+      pipelineRequest("POST", poolId, runId, assignment.companyId, assignment, signal),
+    pipelineExecution: (poolId: string, runId: string, companyId: string, signal?: AbortSignal) =>
+      pipelineRequest("GET", poolId, runId, companyId, undefined, signal),
+    cancelPipeline: (poolId: string, runId: string, assignment: HostedPipelineCancellation, signal?: AbortSignal) =>
+      pipelineRequest("POST", poolId, runId, assignment.companyId, assignment, signal, true),
     async create(companyId: string, name: string, signal?: AbortSignal) {
       const response = await request("POST", "", 201, { companyId, name }, signal);
       const pool = z.object({ poolId: z.string().uuid(), companyId: z.string().uuid(), name: z.string() }).parse(await response.json());

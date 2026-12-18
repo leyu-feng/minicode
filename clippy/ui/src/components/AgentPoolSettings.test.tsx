@@ -64,6 +64,27 @@ async function click(text: string) {
 }
 
 describe("AgentPool settings", () => {
+  it("creates a pipeline pool from a provider-owned binding without worker pairing", async () => {
+    const binding = { id: "fixed-binding", name: "Repository pipeline", repository: "repo", branch: "main" };
+    const pipeline = { ...hosted, id: "pipeline-pool", name: "pipeline", type: "pipeline" as const, hostedPoolId: binding.id };
+    vi.spyOn(agentPoolsApi, "list").mockResolvedValue([hosted]);
+    vi.spyOn(agentPoolsApi, "workers").mockResolvedValue([]);
+    vi.spyOn(agentPoolsApi, "pipelineBindings").mockResolvedValue([binding]);
+    const create = vi.spyOn(agentPoolsApi, "create").mockResolvedValue(pipeline);
+    await mount();
+    const type = container.querySelector<HTMLSelectElement>('[aria-label="New pool type"]')!;
+    await act(async () => { type.value = "pipeline"; type.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    const select = container.querySelector<HTMLSelectElement>('[aria-label="Pipeline binding"]')!;
+    await act(async () => { select.value = binding.id; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await input("New pool name", "pipeline");
+    vi.mocked(agentPoolsApi.list).mockResolvedValue([hosted, pipeline]);
+    await click("Create pool");
+    expect(create).toHaveBeenCalledWith("company", "pipeline", { type: "pipeline", hostedPoolId: binding.id });
+    expect(container.querySelector('[aria-label="Worker name"]')).toBeNull();
+    expect(container.textContent).toContain("The pipeline owns checkout and Git permissions");
+  });
+
   it("uses provider labels and persists the harness in new agent setup without adding pools", async () => {
     vi.spyOn(agentPoolsApi, "list").mockResolvedValue([hosted]);
     const catalog = vi.spyOn(agentPoolsApi, "harnesses").mockResolvedValue([

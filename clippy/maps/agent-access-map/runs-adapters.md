@@ -65,6 +65,16 @@ unchanged. This is source/control evidence, not live Kubernetes qualification.
 
 Review: `baseline`.
 
+Pipeline pool setup is board-only through
+`GET /api/companies/{companyId}/agent-pools/pipeline-bindings` and the existing
+pool creation route. The provider-authenticated
+`POST /api/agent-pool/hosted/pipeline-results` accepts only results for a retained
+same-company run, agent and binding. Neither an agent key nor pool selection
+grants callback authority, provider credentials or repository overrides.
+Explicit task-result updates still use the owning run's ordinary task API authority;
+callbacks do not grant board privileges or bypass completion gates.
+Source/component and local lifecycle tests do not establish live Agency access.
+
 API: `present` — representative operation IDs:
 
 - `POST /api/companies/{companyId}/adapters/{type}/test-environment`.

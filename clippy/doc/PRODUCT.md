@@ -48,6 +48,7 @@ Paperclip supports several ways to run an agent's heartbeat:
 3. **Fire and forget a request** — Paperclip sends a webhook/API call to an externally running agent. The heartbeat is "notify this agent to wake up." OpenClaw-style hooks work this way.
 4. **External adapter plugins** — Paperclip loads adapter packages through the plugin/adapter flow so self-hosted installs can add runtimes without hardcoding them in core.
 5. **AgentPool workers** — Minicode connects outbound over an authenticated WebSocket to a named company pool. An agent selects the pool by name; each run is assigned once to one idle worker. Company settings owns pool creation and one-time worker pairing. Existing adapters are unchanged.
+6. **AgentPool pipelines** - A named pipeline pool binds to one provider-configured pipeline and repository. Paperclip sends the task and instruction snapshot through its existing execution-provider connection; the pipeline owns Git access and reports its result through that provider. These are tracked jobs, not connected workers.
 
 AgentPool agents can use the managed **Instructions** editor. The saved entry
 document is delivered inline on each assignment, independently of repository

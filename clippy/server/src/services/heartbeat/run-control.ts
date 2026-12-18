@@ -1,6 +1,7 @@
 import { isHeartbeatRunTerminalStatus } from "./run-lifecycle.js";
 import { DEFERRED_WAKE_CONTEXT_KEY } from "./queue.js";
 import { CANCELLABLE_HEARTBEAT_RUN_STATUSES } from "./recovery.js";
+import { pipelinePoolExecutionService } from "../pipeline-pool-executions.js";
 import {
   type WakeupOptions,
 } from "./run-preparation.js";
@@ -910,8 +911,13 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
       !CANCELLABLE_HEARTBEAT_RUN_STATUSES.includes(
         run.status as (typeof CANCELLABLE_HEARTBEAT_RUN_STATUSES)[number],
       )
-    )
+    ) {
+      if (run.resultJson?.pipelineExecution) {
+        const external = await pipelinePoolExecutionService(db).cancelRetained(run.id, run.companyId);
+        if (external && !external.providerStopped) throw conflict("Pipeline cancellation is pending; provider termination has not been confirmed.");
+      }
       return run;
+    }
     const agent = await getAgent(run.agentId);
     const errorCode = options.errorCode ?? "cancelled";
     const cancellation = requestedRunCancellation(options.resultJson ?? {}, reason);
@@ -1008,6 +1014,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
       const stopRequestedAt = Date.now();
       const cancellation = await (async () => {
         try {
+          let pipelineStopConfirmed = false;
           if (control) {
             await db
               .update(heartbeatRuns)
@@ -1017,12 +1024,15 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                 // Stop may have read the row before adapter settlement saved
                 // a required-copyback receipt. Merge into current database JSON
                 // and leave those server-owned fields to the restore recorder.
-                resultJson: preserveWorkspaceRestoreRecoveryMetadataSql({
+                resultJson: sql`${preserveWorkspaceRestoreRecoveryMetadataSql({
                   ...resultJson,
                   ...(!running ? { executionCancellation: {
                     state: "requested", requestedAt: new Date().toISOString(),
                   } } : {}),
-                }, true),
+                }, true)} || case when ${heartbeatRuns.resultJson} ? 'pipelineExecution' then jsonb_build_object(
+                  'pipelineExecution', ${heartbeatRuns.resultJson}->'pipelineExecution',
+                  'pipelineCancellation', ${heartbeatRuns.resultJson}->'pipelineCancellation'
+                ) else '{}'::jsonb end`,
                 updatedAt: new Date(),
               })
               .where(
@@ -1032,6 +1042,12 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                 ),
               );
             control.controller.abort(new Error(reason));
+          }
+          if (run.resultJson?.pipelineExecution) {
+            const external = await pipelinePoolExecutionService(db).cancelRetained(run.id, run.companyId);
+            pipelineStopConfirmed = external?.providerStopped === true;
+            if (external && !external.providerStopped && !control)
+              throw conflict("Pipeline cancellation is pending; provider termination has not been confirmed.");
           }
           let terminationSettled = false;
           try {
@@ -1085,6 +1101,10 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
               throw conflict(error.message, { code: "adapter_stop_pending", runId: run.id });
             }
             const stopped = await getRun(run.id);
+            if (stopped?.resultJson?.pipelineExecution
+              && parseObject(stopped.resultJson.pipelineExecution).providerStopped !== true) {
+              throw conflict("Pipeline termination is unconfirmed; automatic replay remains blocked.");
+            }
             if (stopped && isHeartbeatRunTerminalStatus(stopped.status)) {
               if (
                 parseObject(stopped.resultJson?.executionCancellation).state !==
@@ -1123,6 +1143,9 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                     resultJson: {
                       ...persistedCancellationResult,
                       ...(resultJson ?? {}),
+                      ...(pipelineStopConfirmed ? { executionCancellation: {
+                        state: "acknowledged", acknowledgedAt: finishedAt.toISOString(),
+                      } } : {}),
                       // A scheduler placeholder has no process to acknowledge.
                       // Preserve its normal release policy instead of treating
                       // it as an operator stop of provider work.

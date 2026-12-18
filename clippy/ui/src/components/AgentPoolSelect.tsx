@@ -113,7 +113,7 @@ export function AgentPoolSelect({
               onChange={(event) => selection.select(event.target.value)}
             >
               <option value="" disabled>Select an existing pool</option>
-              {pools.data?.map((pool) => <option key={pool.id} value={pool.name}>{pool.name} ({pool.type === "hosted" ? "Hosted" : "Devbox"})</option>)}
+              {pools.data?.map((pool) => <option key={pool.id} value={pool.name}>{pool.name} ({pool.type === "pipeline" ? "Pipeline" : pool.type === "hosted" ? "Hosted" : "Devbox"})</option>)}
               <option value="__new__">Create a new Devbox pool</option>
             </select>
           </label>

@@ -198,6 +198,12 @@ function boundedRunDiagnosticText(field: "title" | "details", maxBytes: number) 
       || E'\\n[truncated for run retrieval; full text in run error/transcript]' end`;
 }
 
+const pipelineExecutionEvidence = sql`case
+  when jsonb_typeof(${heartbeatRuns.resultJson}->'pipelineExecution') = 'object'
+  then ((${heartbeatRuns.resultJson}->'pipelineExecution') - 'summary' - 'taskUpdate')
+    || jsonb_build_object('summary', null)
+  end`;
+
 const heartbeatRunSafeResultJsonColumn = sql<Record<string, unknown> | null>`
   case
     when ${heartbeatRuns.resultJson} is null then null
@@ -300,7 +306,10 @@ const heartbeatRunSafeResultJsonColumn = sql<Record<string, unknown> | null>`
         'truncationReason', 'oversized_result_json',
         'originalSizeBytes', pg_column_size(${heartbeatRuns.resultJson})
       )
-    )
+    ) || case when ${pipelineExecutionEvidence} is not null then jsonb_build_object(
+      'pipelineExecution', ${pipelineExecutionEvidence},
+      'pipelineCancellation', ${heartbeatRuns.resultJson}->'pipelineCancellation'
+    ) else '{}'::jsonb end
   end
 `.as("resultJson");
 
@@ -321,6 +330,8 @@ const heartbeatRunExecutionEvidenceColumn = sql<Record<string, unknown> | null>`
     'cancelledByUserId', ${heartbeatRuns.resultJson} -> 'cancelledByUserId',
     'conversationContinuation', ${heartbeatRuns.resultJson} -> 'conversationContinuation',
     'agentPoolStop', ${heartbeatRuns.resultJson} -> 'agentPoolStop',
+    'pipelineExecution', ${pipelineExecutionEvidence},
+    'pipelineCancellation', ${heartbeatRuns.resultJson} -> 'pipelineCancellation',
     'executionRecovery', case when ${heartbeatRuns.resultJson} -> 'executionRecovery'
       @> '{"kind":"bootstrap","providerWorkStarted":false}'::jsonb
       then '{"kind":"bootstrap","providerWorkStarted":false}'::jsonb end,

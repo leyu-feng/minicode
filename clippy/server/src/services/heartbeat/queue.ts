@@ -1149,7 +1149,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         responsibleUserId: null,
       },
     });
-    if (!agentPoolService(db).reserveQueuedRun(run, agent, issueContext)) return null;
+    if (!await agentPoolService(db).reserveQueuedRun(run, agent, issueContext)) return null;
     const claimedAt = new Date();
     // All ordinary and comment claims use the same company-scoped issue
     // lock. A batch may claim several runs before executeRun tracks any owner.

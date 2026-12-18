@@ -129,7 +129,7 @@ const execFileAsync = promisify(execFile);
     expect(other.body.assigneeAdapterOverrides.adapterConfig.targetWorkerId).toBe(f.spare.id);
     const [saved] = await db.select().from(issues).where(eq(issues.id, first.body.id));
     const run = { id: randomUUID() };
-    expect(agentPoolService(db).reserveQueuedRun(run, f.agent, saved)).toBe(true);
+    expect(await agentPoolService(db).reserveQueuedRun(run, f.agent, saved)).toBe(true);
     expect(agentPoolBroker.reservedWorker(run.id)?.id).toBe(f.target.id);
     await request(f.application).post(`${f.base}/${f.target.id}/instructions`)
       .send({ ...f.payload, idempotencyKey: randomUUID() }).expect(409);
@@ -690,7 +690,7 @@ const execFileAsync = promisify(execFile);
   it("refuses deletion during a reserved assignment and leaves connected workers usable", async () => {
     const f = await instructionFixture();
     const run = { id: randomUUID() };
-    expect(f.svc.reserveQueuedRun(run, f.agent, null)).toBe(true);
+    expect(await f.svc.reserveQueuedRun(run, f.agent, null)).toBe(true);
     await db.update(agents).set({ adapterConfig: { name: "default" } }).where(eq(agents.id, f.agent.id));
     const url = `/api/companies/${f.companyId}/agent-pools/${f.pool.id}`;
     try {

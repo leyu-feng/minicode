@@ -2,7 +2,7 @@ import { Router, type RequestHandler } from "express";
 import type { Db } from "@paperclipai/db";
 import { createAgentPoolSchema, createAgentPoolWorkerSchema, pairAgentPoolWorkerSchema,
   hostedWorkerDemandSchema, hostedAgentPoolWorkerSchema, hostedAgentPoolSlotsSchema,
-  createAgentPoolWorkerInstructionSchema } from "@paperclipai/shared";
+  createAgentPoolWorkerInstructionSchema, hostedPipelineExecutionSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import { validate } from "../middleware/validate.js";
 import { assertBoard, assertBoardOrAgent, assertCompanyAccess } from "./authz.js";
@@ -15,6 +15,7 @@ import { authenticateHostedWorkerProvider } from "../services/entra-hosted-worke
 import { agentGitHubAuthService } from "../services/agent-github-auth.js";
 import { agentPoolGitIdentitySchema } from "@paperclipai/shared";
 import { prInspectorService } from "../services/pr-inspector.js";
+import { pipelinePoolExecutionService } from "../services/pipeline-pool-executions.js";
 
 export const agentPoolWorkerInstructionPath = "/companies/:companyId/agent-pools/:poolId/workers/:workerId/instructions";
 
@@ -41,6 +42,12 @@ export function prepareAgentPoolWorkerInstruction(db: Db): RequestHandler {
 export function agentPoolPairingRoutes(db: Db) {
   const router = Router();
   const svc = agentPoolService(db);
+  router.post("/api/agent-pool/hosted/pipeline-results", validate(hostedPipelineExecutionSchema), async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const grant = await authenticateHostedWorkerProvider(req.headers.authorization);
+    await pipelinePoolExecutionService(db).acceptResult(hostedPipelineExecutionSchema.parse(req.body), grant);
+    res.status(204).end();
+  });
   router.get("/api/agent-pool/hosted/organizations", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     const grant = await authenticateHostedWorkerProvider(req.headers.authorization);
@@ -186,9 +193,11 @@ export function agentPoolRoutes(db: Db) {
   const company = (value: unknown) => z.string().uuid().parse(value);
   const id = company;
   router.get(base, async (req, res) => res.json(await svc.list(company(req.params.companyId))));
+  router.get(`${base}/pipeline-bindings`, async (_req, res) => res.json(await svc.pipelineBindings()));
   router.post(base, validate(createAgentPoolSchema), async (req, res) => {
     const companyId = company(req.params.companyId);
-    const pool = await svc.create(companyId, createAgentPoolSchema.parse(req.body).name);
+    const input = createAgentPoolSchema.parse(req.body);
+    const pool = await svc.create(companyId, input.name, { type: input.type, hostedPoolId: input.hostedPoolId });
     await logActivity(db, {
       companyId, actorType: "user", actorId: req.actor.userId ?? "local-board",
       action: "agent_pool.created", entityType: "agent_pool", entityId: pool.id, details: { name: pool.name },

@@ -82,6 +82,8 @@ export class AgentPoolBroker {
   private deliveries = new Map<string, Promise<void>>();
   private revokedWorkers = new Set<string>();
   private deletingPools = new Set<string>();
+  executeExternal?: (ctx: AdapterExecutionContext) => Promise<AdapterExecutionResult | null>;
+  testExternal?: (companyId: string, name: string) => Promise<boolean>;
   prepareExecution?: (ctx: AdapterExecutionContext, options?: { waitForWorker: boolean }) => Promise<void | {
     githubCredential?: AgentPoolGitHubCredential; gitIdentity?: AgentPoolGitIdentity; prPolicy?: AgentPoolPrPolicy;
   }>;
@@ -380,6 +382,8 @@ export class AgentPoolBroker {
   async execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
     const queuedAdmission = this.reservations.has(ctx.runId);
     try {
+      const external = await this.executeExternal?.(ctx);
+      if (external) return external;
       return await this.executeRun(ctx, queuedAdmission);
     } finally {
       this.releaseReservation(ctx.runId);
